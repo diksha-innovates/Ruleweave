@@ -1,0 +1,10 @@
+// Generated from rules/builtin.rules by CMake.
+#include "ruleweave/rules.hpp"
+
+namespace ruleweave {
+
+const char* builtin_rules_text() {
+    return R"ruleweave(@RULEWEAVE_BUILTIN_RULES@)ruleweave";
+}
+
+}  // namespace ruleweave

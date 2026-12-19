@@ -1,0 +1,16 @@
+# Built-in rules. This file is embedded into the binary at configure time.
+
+rule banned-gets
+severity high
+message gets() cannot limit how much it reads; use fgets()
+pattern gets (
+
+rule unbounded-strcpy
+severity medium
+message strcpy() does not check the destination size; use a bounded copy
+pattern strcpy (
+
+rule unbounded-sprintf
+severity medium
+message sprintf() does not check the destination size; use snprintf()
+pattern sprintf (
