@@ -14,3 +14,38 @@ rule unbounded-sprintf
 severity medium
 message sprintf() does not check the destination size; use snprintf()
 pattern sprintf (
+
+rule shell-command
+severity medium
+message the command is run by a shell; never build it from untrusted input
+pattern system (
+pattern popen (
+
+rule weak-random
+severity low
+message rand() is predictable; do not use it for keys, tokens or passwords
+pattern rand (
+pattern rand_r (
+
+rule format-not-literal
+severity high
+message the format is not a string literal; use "%s" if it can hold untrusted text
+pattern printf ( $nonliteral
+pattern fprintf ( $arg , $nonliteral
+pattern sprintf ( $arg , $nonliteral
+pattern snprintf ( $arg , $arg , $nonliteral
+pattern syslog ( $arg , $nonliteral
+
+rule sizeof-pointer
+severity high
+message sizeof gives the size of the pointer, not of the memory it points to
+pattern memcpy ( $pointer , $arg , sizeof ( $pointer ) )
+pattern memcpy ( $arg , $pointer , sizeof ( $pointer ) )
+pattern memcpy ( $pointer , $arg , sizeof $pointer )
+pattern memcpy ( $arg , $pointer , sizeof $pointer )
+pattern memmove ( $pointer , $arg , sizeof ( $pointer ) )
+pattern memmove ( $arg , $pointer , sizeof ( $pointer ) )
+pattern memmove ( $pointer , $arg , sizeof $pointer )
+pattern memmove ( $arg , $pointer , sizeof $pointer )
+pattern memset ( $pointer , $arg , sizeof ( $pointer ) )
+pattern memset ( $pointer , $arg , sizeof $pointer )

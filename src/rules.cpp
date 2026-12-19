@@ -2,6 +2,7 @@
 
 #include <set>
 #include <stdexcept>
+#include <utility>
 
 namespace ruleweave {
 namespace {
@@ -11,6 +12,39 @@ std::string trim(std::string_view s) {
     const std::size_t b = s.find_first_not_of(ws);
     if (b == std::string_view::npos) return "";
     return std::string(s.substr(b, s.find_last_not_of(ws) - b + 1));
+}
+
+// Returns false if the name is not a known wildcard.
+bool parse_wildcard(const std::string& name, Match& out) {
+    if (name == "arg") out = Match::Arg;
+    else if (name == "nonliteral") out = Match::NonLiteral;
+    else if (name == "pointer") out = Match::Pointer;
+    else return false;
+    return true;
+}
+
+// Throws std::runtime_error with the reason if the pattern is not usable.
+Pattern parse_pattern(const std::string& text) {
+    // Reject what the lexer would drop: it could never match anything.
+    if (text.find("//") != std::string::npos || text.find("/*") != std::string::npos) {
+        throw std::runtime_error("pattern must not contain a comment");
+    }
+    Pattern pattern;
+    for (const Token& t : lex(text)) {
+        PatternItem item{Match::Exact, t};
+        if (item.token.kind == TokenKind::Literal) {
+            throw std::runtime_error("pattern must not contain a string or character literal");
+        }
+        if (t.text[0] == '$' && !parse_wildcard(t.text.substr(1), item.match)) {
+            throw std::runtime_error("unknown wildcard '" + t.text + "'");
+        }
+        pattern.push_back(std::move(item));
+    }
+    // A leading wildcard would be tried, and mostly match, at every token.
+    if (pattern.empty() || pattern[0].match != Match::Exact) {
+        throw std::runtime_error("pattern must not start with a wildcard");
+    }
+    return pattern;
 }
 
 }  // namespace
@@ -71,7 +105,7 @@ std::vector<Rule> parse_rules(std::string_view text, const std::string& name) {
             continue;
         }
         if (rules.empty()) fail(line_no, "'" + key + "' before the first 'rule'");
-        if (!seen.insert(key).second) fail(line_no, "'" + key + "' given twice");
+        if (!seen.insert(key).second && key != "pattern") fail(line_no, "'" + key + "' given twice");
 
         Rule& rule = rules.back();
         if (key == "message") {
@@ -82,15 +116,10 @@ std::vector<Rule> parse_rules(std::string_view text, const std::string& name) {
             else if (value == "low") rule.severity = Severity::Low;
             else fail(line_no, "severity must be low, medium or high");
         } else {
-            // Reject what the lexer would drop: it could never match anything.
-            if (value.find("//") != std::string::npos || value.find("/*") != std::string::npos) {
-                fail(line_no, "pattern must not contain a comment");
-            }
-            rule.pattern = lex(value);
-            for (const Token& t : rule.pattern) {
-                if (t.kind == TokenKind::Literal) {
-                    fail(line_no, "pattern must not contain a string or character literal");
-                }
+            try {
+                rule.patterns.push_back(parse_pattern(value));
+            } catch (const std::runtime_error& e) {
+                fail(line_no, e.what());
             }
         }
     }

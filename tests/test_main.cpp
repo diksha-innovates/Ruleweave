@@ -119,7 +119,7 @@ static void test_lexer_odd_input() {
 
 // ---- built-in rules -------------------------------------------------------
 static void test_builtin_rules_fire() {
-    CHECK(ruleweave::builtin_rules().size() == 3);
+    CHECK(ruleweave::builtin_rules().size() == 7);
     CHECK(scan("  gets(buf);") == "1:3:banned-gets");
     CHECK(scan("strcpy (d, s);") == "1:1:unbounded-strcpy");
     CHECK(scan("x;\nstd::sprintf\n(d, \"%s\", s);") == "2:6:unbounded-sprintf");
@@ -129,15 +129,55 @@ static void test_builtin_rules_fire() {
 
 static void test_builtin_rules_stay_quiet() {
     CHECK(scan("// gets(buf)\n/* strcpy(a, b) */\nputs(\"sprintf(x)\");").empty());
-    CHECK(scan("fgets(b, n, f); strncpy(a, b, n); snprintf(a, n, b);").empty());
+    CHECK(scan("fgets(b, n, f); strncpy(a, b, n); snprintf(a, n, \"x\");").empty());
     CHECK(scan("int gets = 1; p = strcpy;").empty());
     CHECK(scan("gets \"x\" (b);").empty());
     CHECK(scan("gets").empty());
 }
 
+static void test_shell_and_random_rules() {
+    CHECK(scan("system(cmd);\nf = popen(cmd, \"r\");") == "1:1:shell-command 2:5:shell-command");
+    CHECK(scan("int k = rand() % 6; rand_r(&s);") == "1:9:weak-random 1:21:weak-random");
+    CHECK(scan("std::system_error(e); srand(1); grand(); int system = 0;").empty());
+}
+
+static void test_format_rule() {
+    CHECK(scan("printf(msg);") == "1:1:format-not-literal");
+    CHECK(scan("printf(get(a, b), c);") == "1:1:format-not-literal");
+    CHECK(scan("fprintf(open(a, b), msg);") == "1:1:format-not-literal");
+    CHECK(scan("snprintf(b, sizeof(b), fmt, x);") == "1:1:format-not-literal");
+    CHECK(scan("syslog(LOG_ERR, msg);") == "1:1:format-not-literal");
+    CHECK(scan("sprintf(b, fmt);") == "1:1:unbounded-sprintf 1:1:format-not-literal");
+    CHECK(scan("printf(\"%s\", msg); printf(_(\"hi\")); printf(PREFIX \"x\", y);").empty());
+    CHECK(scan("fprintf(f, \"%s\", msg); snprintf(b, n, \"%s\", msg);").empty());
+    CHECK(scan("printf(); fprintf(f); printf(").empty());
+    CHECK(scan("printf(msg; printf(a").empty());
+}
+
+static void test_sizeof_pointer_rule() {
+    const std::string hit = ":sizeof-pointer";
+    CHECK(scan("void f(char *d, T *s) {\n memcpy(d, s, sizeof(d)); }") == "2:2" + hit);
+    CHECK(scan("void f(char *d, T *s) {\n memcpy(d, s, sizeof(s)); }") == "2:2" + hit);
+    CHECK(scan("char *const d = g();\nmemmove(d, a[i], sizeof d);") == "2:1" + hit);
+    CHECK(scan("std::vector<int> *v;\nmemset(v, 0, sizeof(v));") == "2:1" + hit);
+    CHECK(scan("char **v;\nmemset(v, 0, sizeof(v));") == "2:1" + hit);
+
+    CHECK(scan("char *d; memcpy(d, s, sizeof(*d)); memcpy(d, s, n);").empty());
+    CHECK(scan("char d[8]; memcpy(d, s, sizeof(d));").empty());
+    CHECK(scan("char *d[8]; memset(d, 0, sizeof(d));").empty());
+    // Copying the pointer value itself is fine.
+    CHECK(scan("void *p; memcpy(&p, buf, sizeof(p));").empty());
+    // The nearest declaration wins, and a product is not a declaration.
+    CHECK(scan("void f(char *d); char d[8]; memcpy(d, s, sizeof(d));").empty());
+    CHECK(scan("char d[8]; char *d; memset(d, 0, sizeof(d));") == "1:21" + hit);
+    CHECK(scan("T d; x = a * d; memset(d, 0, sizeof(d));").empty());
+    CHECK(scan("memset(d, 0, sizeof(d));").empty());
+}
+
 // Documents a known limitation: there is no AST, so these are reported too.
 static void test_known_false_positives() {
     CHECK(scan("reader.gets(b);") == "1:8:banned-gets");
+    CHECK(scan("int printf(const char *fmt, ...);") == "1:5:format-not-literal");
     CHECK(scan("#if 0\ngets(b);\n#endif") == "2:1:banned-gets");
 }
 
@@ -149,9 +189,22 @@ static void test_rule_file_parses() {
     CHECK(rules.size() == 2);
     CHECK(rules[0].id == "a" && rules[0].severity == ruleweave::Severity::Low);
     CHECK(rules[0].message == "Hello  there");
-    CHECK(rules[0].pattern.size() == 4);
+    CHECK(rules[0].patterns.size() == 1 && rules[0].patterns[0].size() == 4);
     CHECK(rules[1].severity == ruleweave::Severity::High);
     CHECK(ruleweave::scan_text("f", "x -> y ()", rules).size() == 1);
+}
+
+static void test_rule_file_wildcards() {
+    const auto rules = ruleweave::parse_rules(
+        "rule a\nseverity low\nmessage m\npattern f ( $arg , 0 )\npattern g (\npattern g\n", "r");
+    const auto hits = [&](const char* src) { return ruleweave::scan_text("f", src, rules).size(); };
+    CHECK(rules[0].patterns.size() == 3);
+    CHECK(hits("f(h(1, {2}), 0)") == 1);
+    CHECK(hits("f(x[a, b], 0)") == 1);
+    CHECK(hits("f(a, b, 0)") == 0);
+    CHECK(hits("f(, 0)") == 0);
+    CHECK(hits("f(") == 0);
+    CHECK(hits("g(1)") == 1);  // two alternatives match, one finding
 }
 
 static void test_rule_file_errors() {
@@ -162,7 +215,10 @@ static void test_rule_file_errors() {
     CHECK(parse_error("\nrule a\nmessage m\npattern p") == "r:2: rule 'a' has no severity");
     CHECK(parse_error("rule a\nrule b\n" + ok) == "r:1: rule 'a' has no severity");
     CHECK(parse_error("rule a\n" + ok + "rule a\n" + ok) == "r:5: duplicate rule id 'a'");
-    CHECK(parse_error("rule a\n" + ok + "pattern q") == "r:5: 'pattern' given twice");
+    CHECK(parse_error("rule a\n" + ok + "pattern q").empty());
+    CHECK(parse_error("rule a\n" + ok + "message n") == "r:5: 'message' given twice");
+    CHECK(parse_error("rule a\npattern f ( $args )") == "r:2: unknown wildcard '$args'");
+    CHECK(parse_error("rule a\npattern $arg )") == "r:2: pattern must not start with a wildcard");
     CHECK(parse_error("rule a\nseverity huge") == "r:2: severity must be low, medium or high");
     CHECK(parse_error("rule a\ncolour red") == "r:2: unknown field 'colour'");
     CHECK(parse_error("rule a\nmessage") == "r:2: 'message' needs a value");
@@ -223,8 +279,9 @@ int main() {
         test_lexer_tokens_and_positions, test_lexer_drops_comments, test_lexer_blanks_literals,
         test_lexer_raw_strings,          test_lexer_numbers,        test_lexer_odd_input,
         test_builtin_rules_fire,         test_builtin_rules_stay_quiet,
-        test_known_false_positives,      test_rule_file_parses,     test_rule_file_errors,
-        test_cli};
+        test_shell_and_random_rules,     test_format_rule,          test_sizeof_pointer_rule,
+        test_known_false_positives,      test_rule_file_parses,     test_rule_file_wildcards,
+        test_rule_file_errors,           test_cli};
     for (const auto test : tests) test();
     std::cout << tests.size() << " test cases, " << g_checks << " checks, " << g_failures
               << " failed\n";

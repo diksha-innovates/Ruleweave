@@ -4,9 +4,8 @@ A small C++17 static checker for C and C++ source. It splits each file into
 tokens, ignores comments and the contents of string literals, and reports
 where a token pattern from a plain text rule file matches.
 
-**Status: v0.1.** The lexer, rule file format, three built-in rules (`gets`,
-`strcpy`, `sprintf`) and the CLI are done and tested. JSON output is next (see
-[Roadmap](#roadmap)).
+**Status: v0.2.** The lexer, rule files with wildcards, seven built-in rules and
+the CLI are done and tested. JSON output is next (see [Roadmap](#roadmap)).
 
 ## Problem it solves
 
@@ -48,6 +47,21 @@ in this order", not "this is a bug".
   `rules/builtin.rules`, which CMake embeds into the binary. They go through the
   same parser as your own files.
 
+### Built-in rules
+
+| Rule | Severity | Reports |
+| --- | --- | --- |
+| `banned-gets` | high | `gets(` |
+| `format-not-literal` | high | `printf`, `fprintf`, `sprintf`, `snprintf` or `syslog` with no literal in the format argument |
+| `sizeof-pointer` | high | `memcpy`, `memmove` or `memset` sized by `sizeof(p)`, where `p` is also the source or destination and looks like a pointer |
+| `unbounded-strcpy` | medium | `strcpy(` |
+| `unbounded-sprintf` | medium | `sprintf(` |
+| `shell-command` | medium | `system(` and `popen(` |
+| `weak-random` | low | `rand(` and `rand_r(`, whatever the value is used for |
+
+One call can break two rules: `sprintf(out, fmt)` is reported by both
+`unbounded-sprintf` and `format-not-literal`.
+
 ### Rule file format
 
 ```
@@ -56,13 +70,28 @@ rule no-goto
 severity low
 message avoid goto
 pattern goto
+
+# Several patterns are alternatives.
+rule bounded-copy
+severity low
+message check that the result is terminated
+pattern strncpy ( $arg , $arg ,
+pattern stpncpy (
 ```
 
 Each `rule` line starts a new rule, and all three other fields are required.
+Only `pattern` may be repeated.
 `severity` is `low`, `medium` or `high`. The pattern is split by the same lexer
-as the source, so `gets(` and `gets (` mean the same thing. Every pattern token
-must match exactly; there are no wildcards yet. Mistakes such as an unknown
-field, a missing field or a duplicate id are reported with the file name and
+as the source, so `gets(` and `gets (` mean the same thing. Pattern tokens match
+exactly, apart from three wildcards:
+
+* `$arg`: one whole call argument, including nested brackets.
+* `$nonliteral`: an argument with no string or character literal anywhere in it.
+* `$pointer`: a name whose nearest earlier declaration in the file looks like
+  `type *name`. Every `$pointer` in a pattern must be the same name.
+
+A pattern cannot start with a wildcard. Mistakes such as an unknown field or
+wildcard, a missing field or a duplicate id are reported with the file name and
 line number.
 
 ## Build and run
@@ -85,23 +114,30 @@ For this file:
 
 ```c
 #include <stdio.h>
+#include <string.h>
 
-int main(void) {
-    char name[32], line[64];
-    /* gets(name) would be reported here if comments counted */
-    gets(name);
+void greet(const char *name, char *out) {
+    char line[64];
+    /* gets(line) would be reported here if comments counted */
+    gets(line);
     sprintf(line, "strcpy(%s)", name);
-    puts(line);
+    printf(line);
+    memset(out, 0, sizeof(out));
+    memset(line, 0, sizeof(line));
 }
 ```
 
 the output is:
 
 ```
-demo.c:6:5: [HIGH] banned-gets gets() cannot limit how much it reads; use fgets()
-demo.c:7:5: [MEDIUM] unbounded-sprintf sprintf() does not check the destination size; use snprintf()
-2 finding(s) in 1 file(s) scanned
+demo.c:7:5: [HIGH] banned-gets gets() cannot limit how much it reads; use fgets()
+demo.c:8:5: [MEDIUM] unbounded-sprintf sprintf() does not check the destination size; use snprintf()
+demo.c:9:5: [HIGH] format-not-literal the format is not a string literal; use "%s" if it can hold untrusted text
+demo.c:10:5: [HIGH] sizeof-pointer sizeof gives the size of the pointer, not of the memory it points to
+4 finding(s) in 1 file(s) scanned
 ```
+
+The second `memset` is not reported, because `line` is declared as an array.
 
 Findings go to stdout, the summary line and errors to stderr.
 
@@ -113,14 +149,15 @@ cmake --build build-asan
 ctest --test-dir build-asan --output-on-failure
 ```
 
-12 test cases, 81 checks, all passing in a Release build and under
+16 test cases, 118 checks, all passing in a Release build and under
 AddressSanitizer and UBSan on macOS (Apple clang). They cover token positions,
 comments, string, character and raw literals, line continuations, unterminated
-input, each built-in rule with near misses such as `fgets` and `snprintf`, rule
-file errors, and the real binary's output and exit codes.
+input, each built-in rule with near misses such as `fgets` and `sizeof(*p)`,
+wildcards, rule file errors, and the real binary's output and exit codes.
 
-As a check on the tests themselves, I disabled block comment handling in a
-scratch copy and confirmed that the suite fails.
+As a check on the tests themselves, I disabled block comment handling, and
+separately the "declared as an array" check behind `$pointer`, in scratch copies
+and confirmed that the suite fails each time.
 
 ## Known limitations
 
@@ -132,7 +169,15 @@ scratch copy and confirmed that the suite fails.
   reported just like an unchecked one.
 * **Easy to avoid.** Calls through a function pointer, `(gets)(b)`, or a macro
   that renames the function are not found.
-* Patterns match exact tokens only: no wildcards and no "not preceded by".
+* **`$pointer` is a guess.** It ignores scopes and types, so it misses members
+  (`s->buf`), typedef'd pointers, array parameters (`char buf[64]`) and the `p`
+  in `char a, *p;`. A statement such as `a * b;` looks like a declaration.
+* **`$nonliteral` only looks for literals.** `printf(FMT)` is reported even if
+  `FMT` is a macro for a literal, and `printf(table["key"])` is not reported.
+  Wrappers such as `vprintf` are not covered.
+* `$arg` splits at every comma outside `()`, `[]` and `{}`, so `f<a, b>(x)`
+  counts as two arguments.
+* Patterns cannot say "not preceded by".
 * There is no way to suppress a single finding yet.
 * Raw strings are recognised in `.c` files too, although standard C has none.
   Trigraphs and digraphs are not handled.
@@ -144,8 +189,8 @@ scratch copy and confirmed that the suite fails.
 
 - [x] Lexer that ignores comments and string literals
 - [x] Rule file format, three built-in rules, CLI
+- [x] Wildcards in patterns, alternatives, seven built-in rules
 - [ ] JSON output
-- [ ] Wildcards in patterns and more built-in rules
 - [ ] Suppression comments
 - [ ] CI on Linux and macOS
 
