@@ -13,12 +13,56 @@
 
 namespace {
 
+std::string json_string(const std::string& s) {
+    std::string out = "\"";
+    for (const char ch : s) {
+        const auto u = static_cast<unsigned char>(ch);
+        switch (ch) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\t': out += "\\t"; break;
+            case '\r': out += "\\r"; break;
+            default:
+                if (u < 0x20) {
+                    static const char kHex[] = "0123456789abcdef";
+                    out += "\\u00";
+                    out += kHex[u >> 4];
+                    out += kHex[u & 15];
+                } else {
+                    out += ch;  // UTF-8 bytes pass through unchanged
+                }
+        }
+    }
+    return out + "\"";
+}
+
+void print_json(const ruleweave::ScanResult& r) {
+    std::cout << "{\"version\":" << json_string(RULEWEAVE_VERSION)
+              << ",\"files_scanned\":" << r.files_scanned << ",\"findings\":[";
+    for (std::size_t i = 0; i < r.findings.size(); ++i) {
+        const auto& f = r.findings[i];
+        std::cout << (i ? ",\n" : "\n") << "{\"file\":" << json_string(f.file)
+                  << ",\"line\":" << f.line << ",\"column\":" << f.column
+                  << ",\"rule\":" << json_string(f.rule_id)
+                  << ",\"severity\":" << json_string(to_string(f.severity))
+                  << ",\"message\":" << json_string(f.message) << "}";
+    }
+    std::cout << "],\"errors\":[";
+    for (std::size_t i = 0; i < r.errors.size(); ++i) {
+        std::cout << (i ? "," : "") << json_string(r.errors[i]);
+    }
+    std::cout << "]}\n";
+}
+
 void usage(std::ostream& os) {
     os << "ruleweave " << RULEWEAVE_VERSION << " - token-level rules for C and C++ source\n\n"
        << "usage:\n"
-       << "  ruleweave scan [--rules FILE] [path ...]   scan files or directories (default: .)\n"
+       << "  ruleweave scan [--rules FILE] [--json] [path ...]\n"
+       << "                                             scan files or directories (default: .)\n"
        << "  ruleweave rules [--rules FILE]             list rules\n"
        << "  ruleweave version\n\n"
+       << "--json prints one JSON object on stdout instead of text lines\n"
        << "--rules FILE replaces the built-in rules with the ones in FILE\n"
        << "exit codes: 0 clean, 1 findings, 2 usage or I/O error\n";
 }
@@ -26,10 +70,13 @@ void usage(std::ostream& os) {
 int run(const std::string& cmd, const std::vector<std::string>& args) {
     std::string rules_file;
     std::vector<std::string> paths;
+    bool json = false;
     for (std::size_t i = 0; i < args.size(); ++i) {
         if (args[i] == "--rules") {
             if (i + 1 >= args.size()) throw std::runtime_error("--rules needs a file");
             rules_file = args[++i];
+        } else if (args[i] == "--json") {
+            json = true;
         } else if (!args[i].empty() && args[i][0] == '-') {
             throw std::runtime_error("unknown option " + args[i]);
         } else {
@@ -59,6 +106,11 @@ int run(const std::string& cmd, const std::vector<std::string>& args) {
     if (paths.empty()) paths.push_back(".");
     ruleweave::ScanResult result;
     for (const std::string& p : paths) scan_path(p, rules, result);
+    if (json) {
+        print_json(result);
+        if (!result.errors.empty()) return 2;
+        return result.findings.empty() ? 0 : 1;
+    }
     for (const auto& f : result.findings) {
         std::cout << f.file << ":" << f.line << ":" << f.column << ": [" << to_string(f.severity)
                   << "] " << f.rule_id << " " << f.message << "\n";

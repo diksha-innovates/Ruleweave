@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(ruleweave VERSION 0.2.0 LANGUAGES CXX)
+project(ruleweave VERSION 0.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -36,6 +36,7 @@ if(RULEWEAVE_BUILD_TESTS)
   add_executable(ruleweave_tests tests/test_main.cpp)
   target_link_libraries(ruleweave_tests PRIVATE ruleweave_core)
   add_dependencies(ruleweave_tests ruleweave)
-  target_compile_definitions(ruleweave_tests PRIVATE RULEWEAVE_EXE="$<TARGET_FILE:ruleweave>")
+  target_compile_definitions(ruleweave_tests PRIVATE RULEWEAVE_EXE="$<TARGET_FILE:ruleweave>"
+                             RULEWEAVE_VER="${PROJECT_VERSION}")
   add_test(NAME ruleweave_tests COMMAND ruleweave_tests)
 endif()

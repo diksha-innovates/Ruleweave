@@ -1,6 +1,7 @@
 #include "ruleweave/scanner.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -136,6 +137,60 @@ bool matches_at(const Tokens& t, std::size_t start, const Pattern& pattern) {
     return pointer.empty() || is_pointer_name(t, start, pointer);
 }
 
+// One "ruleweave-ignore" comment: the line it covers and the rule ids it names.
+// No ids means every rule.
+struct Suppression {
+    std::size_t line;
+    std::vector<std::string> ids;
+};
+
+// "ruleweave-ignore" or "ruleweave-ignore: id, id". A comment after code covers
+// its own line; a comment on a line of its own covers the next line.
+std::vector<Suppression> find_suppressions(const Tokens& tokens,
+                                           const std::vector<Comment>& comments) {
+    static const std::string kMarker = "ruleweave-ignore";
+    std::vector<Suppression> out;
+    std::size_t t = 0;
+    for (const Comment& c : comments) {
+        std::size_t at = c.text.find_first_not_of(" \t");
+        if (at == std::string::npos || c.text.compare(at, kMarker.size(), kMarker) != 0) continue;
+        at += kMarker.size();
+        if (at < c.text.size() && (std::isalnum(static_cast<unsigned char>(c.text[at])) ||
+                                   c.text[at] == '-' || c.text[at] == '_')) {
+            continue;  // "ruleweave-ignored" or similar is not the marker
+        }
+        Suppression s{0, {}};
+        if (at < c.text.size() && c.text[at] == ':') {
+            std::string id;
+            for (std::size_t i = at + 1; i <= c.text.size(); ++i) {
+                const char ch = i < c.text.size() ? c.text[i] : ',';
+                if (ch == ',' || ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') {
+                    if (!id.empty()) s.ids.push_back(std::move(id));
+                    id.clear();
+                } else {
+                    id += ch;
+                }
+            }
+            if (s.ids.empty()) continue;  // "ruleweave-ignore:" with nothing after it
+        }
+        while (t < tokens.size() && (tokens[t].line < c.line ||
+                                     (tokens[t].line == c.line && tokens[t].column < c.column))) {
+            ++t;
+        }
+        const bool after_code = t > 0 && tokens[t - 1].line == c.line;
+        s.line = after_code ? c.line : c.end_line + 1;
+        out.push_back(std::move(s));
+    }
+    return out;
+}
+
+bool is_suppressed(const std::vector<Suppression>& sups, std::size_t line, const std::string& id) {
+    return std::any_of(sups.begin(), sups.end(), [&](const Suppression& s) {
+        return s.line == line &&
+               (s.ids.empty() || std::find(s.ids.begin(), s.ids.end(), id) != s.ids.end());
+    });
+}
+
 }  // namespace
 
 bool read_file(const std::string& path, std::string& out) {
@@ -150,13 +205,15 @@ bool read_file(const std::string& path, std::string& out) {
 std::vector<Finding> scan_text(const std::string& file, std::string_view text,
                                const std::vector<Rule>& rules) {
     std::vector<Finding> findings;
-    const std::vector<Token> tokens = lex(text);
+    std::vector<Comment> comments;
+    const std::vector<Token> tokens = lex(text, &comments);
+    const std::vector<Suppression> sups = find_suppressions(tokens, comments);
     for (std::size_t i = 0; i < tokens.size(); ++i) {
         for (const Rule& rule : rules) {
             const bool match =
                 std::any_of(rule.patterns.begin(), rule.patterns.end(),
                             [&](const Pattern& p) { return matches_at(tokens, i, p); });
-            if (match) {
+            if (match && !is_suppressed(sups, tokens[i].line, rule.id)) {
                 findings.push_back({file, tokens[i].line, tokens[i].column, rule.id, rule.severity,
                                     rule.message});
             }

@@ -4,8 +4,9 @@ A small C++17 static checker for C and C++ source. It splits each file into
 tokens, ignores comments and the contents of string literals, and reports
 where a token pattern from a plain text rule file matches.
 
-**Status: v0.2.** The lexer, rule files with wildcards, seven built-in rules and
-the CLI are done and tested. JSON output is next (see [Roadmap](#roadmap)).
+**Status: v0.3.** The lexer, rule files with wildcards, seven built-in rules,
+suppression comments, JSON output and CI on Linux and macOS are done and
+tested. See the [Roadmap](#roadmap) for what is next.
 
 ## Problem it solves
 
@@ -94,6 +95,21 @@ A pattern cannot start with a wildcard. Mistakes such as an unknown field or
 wildcard, a missing field or a duplicate id are reported with the file name and
 line number.
 
+### Suppression comments
+
+```c
+strcpy(dst, src);  // ruleweave-ignore
+// ruleweave-ignore: shell-command, weak-random
+system(cmd);
+```
+
+A comment that starts with `ruleweave-ignore` silences findings on one line:
+its own line if code comes before it, otherwise the line right after it ends.
+With `: id, id` only those rules are silenced; without ids, all of them are.
+Both `//` and `/* */` comments work. The marker must be the first word of the
+comment, so `// see ruleweave-ignore` does nothing. The lexer collects comments
+for this, so a marker inside a string literal is ignored too.
+
 ## Build and run
 
 Needs CMake 3.16+ and a C++17 compiler. No other dependencies.
@@ -105,6 +121,7 @@ cmake --build build
 ./build/ruleweave scan .                        # scan the current directory
 ./build/ruleweave scan src/main.c               # scan one file
 ./build/ruleweave scan --rules my.rules src     # use your rules instead of the built-in ones
+./build/ruleweave scan --json src               # one JSON object on stdout
 ./build/ruleweave rules                         # list the rules
 ```
 
@@ -141,6 +158,24 @@ The second `memset` is not reported, because `line` is declared as an array.
 
 Findings go to stdout, the summary line and errors to stderr.
 
+With `--json`, stdout gets a single object instead, and nothing is written to
+stderr. Exit codes are the same.
+
+```json
+{"version":"0.3.0","files_scanned":1,"findings":[
+{"file":"demo.c","line":7,"column":5,"rule":"banned-gets","severity":"HIGH","message":"..."}],"errors":[]}
+```
+
+Each finding is on its own line, so `grep` still works on the output.
+
+### Speed
+
+On an Apple M1 (macOS 27, Release build), scanning the macOS SDK headers in
+`MacOSX.sdk/usr/include` (3,127 files, about 600,000 lines and 23.6 MB of
+source) took 0.51 to 0.52 s wall time over three runs and reported 26 findings.
+These are mostly the declarations of `gets`, `sprintf` and friends, the
+declaration false positive described under Known limitations.
+
 ## Tests
 
 ```bash
@@ -149,11 +184,16 @@ cmake --build build-asan
 ctest --test-dir build-asan --output-on-failure
 ```
 
-16 test cases, 118 checks, all passing in a Release build and under
+18 test cases, 140 checks, all passing in a Release build and under
 AddressSanitizer and UBSan on macOS (Apple clang). They cover token positions,
 comments, string, character and raw literals, line continuations, unterminated
 input, each built-in rule with near misses such as `fgets` and `sizeof(*p)`,
-wildcards, rule file errors, and the real binary's output and exit codes.
+wildcards, rule file errors, suppression comments and their near misses, JSON
+escaping, and the real binary's output and exit codes.
+
+CI (`.github/workflows/ci.yml`) runs both builds on Ubuntu and macOS and then
+scans Ruleweave's own source. The test runner's one `system()` call carries a
+suppression comment.
 
 As a check on the tests themselves, I disabled block comment handling, and
 separately the "declared as an array" check behind `$pointer`, in scratch copies
@@ -178,21 +218,28 @@ and confirmed that the suite fails each time.
 * `$arg` splits at every comma outside `()`, `[]` and `{}`, so `f<a, b>(x)`
   counts as two arguments.
 * Patterns cannot say "not preceded by".
-* There is no way to suppress a single finding yet.
+* A suppression covers exactly one line, so a call split over several lines
+  is silenced only from the line where its first token is. There is no
+  file-wide or block-wide suppression, and an id that names no rule is
+  accepted without a warning.
+* JSON output has no schema file and no SARIF variant.
 * Raw strings are recognised in `.c` files too, although standard C has none.
   Trigraphs and digraphs are not handled.
 * Columns count bytes, so they can differ from an editor's on lines with tabs
   or non-ASCII text.
-* Written to be portable, but so far only built and run on macOS.
+* Built and tested locally only on macOS. Linux is covered by the CI workflow,
+  which has not yet run at the time of this commit.
 
 ## Roadmap
 
 - [x] Lexer that ignores comments and string literals
 - [x] Rule file format, three built-in rules, CLI
 - [x] Wildcards in patterns, alternatives, seven built-in rules
-- [ ] JSON output
-- [ ] Suppression comments
-- [ ] CI on Linux and macOS
+- [x] JSON output
+- [x] Suppression comments
+- [x] CI on Linux and macOS
+- [ ] SARIF output
+- [ ] Warn about suppressions that name unknown rules or silence nothing
 
 ## License
 

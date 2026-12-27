@@ -130,7 +130,7 @@ std::string read_punct(Cursor& c) {
 
 }  // namespace
 
-std::vector<Token> lex(std::string_view source) {
+std::vector<Token> lex(std::string_view source, std::vector<Comment>* comments) {
     std::vector<Token> out;
     Cursor c(source);
     while (!c.done()) {
@@ -139,18 +139,21 @@ std::vector<Token> lex(std::string_view source) {
             c.next();
             continue;
         }
-        if (ch == '/' && c.peek(1) == '/') {
-            while (!c.done() && c.peek() != '\n') c.next();
-            continue;
-        }
-        if (ch == '/' && c.peek(1) == '*') {
+        if (ch == '/' && (c.peek(1) == '/' || c.peek(1) == '*')) {
+            Comment cm{"", c.line(), c.column(), c.line()};
             c.next();
-            c.next();
-            while (!c.done() && !(c.peek() == '*' && c.peek(1) == '/')) c.next();
-            if (!c.done()) {
-                c.next();
-                c.next();
+            const bool block = c.next() == '*';
+            if (block) {
+                while (!c.done() && !(c.peek() == '*' && c.peek(1) == '/')) cm.text += c.next();
+                if (!c.done()) {
+                    c.next();
+                    c.next();
+                }
+            } else {
+                while (!c.done() && c.peek() != '\n') cm.text += c.next();
             }
+            cm.end_line = c.line();
+            if (comments) comments->push_back(std::move(cm));
             continue;
         }
 

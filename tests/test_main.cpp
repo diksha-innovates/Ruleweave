@@ -227,6 +227,38 @@ static void test_rule_file_errors() {
     CHECK(!parse_error("rule a\npattern f // x").empty());
 }
 
+// ---- suppression comments ------------------------------------------------
+static void test_lexer_collects_comments() {
+    std::vector<ruleweave::Comment> cs;
+    ruleweave::lex("a; // one\n/* two\n three */ b;", &cs);
+    CHECK(cs.size() == 2);
+    CHECK(cs[0].text == " one" && cs[0].line == 1 && cs[0].column == 4 && cs[0].end_line == 1);
+    CHECK(cs[1].text == " two\n three " && cs[1].line == 2 && cs[1].end_line == 3);
+    cs.clear();
+    ruleweave::lex("s = \"// not a comment\";", &cs);
+    CHECK(cs.empty());
+}
+
+static void test_suppressions() {
+    // Trailing comment covers its own line only.
+    CHECK(scan("gets(a); // ruleweave-ignore\ngets(b);") == "2:1:banned-gets");
+    // A comment on its own line covers the next line.
+    CHECK(scan("// ruleweave-ignore\ngets(a);\ngets(b);") == "3:1:banned-gets");
+    CHECK(scan("/* ruleweave-ignore\n   reviewed */\ngets(a);") == "");
+    // Named ids only silence those rules.
+    CHECK(scan("sprintf(o, f); // ruleweave-ignore: unbounded-sprintf") ==
+          "1:1:format-not-literal");
+    CHECK(scan("sprintf(o, f); // ruleweave-ignore: format-not-literal, unbounded-sprintf") == "");
+    CHECK(scan("gets(a); // ruleweave-ignore: weak-random") == "1:1:banned-gets");
+    // Near misses do not suppress.
+    CHECK(scan("gets(a); // ruleweave-ignored") == "1:1:banned-gets");
+    CHECK(scan("gets(a); // ruleweave-ignore:") == "1:1:banned-gets");
+    CHECK(scan("gets(a); // see ruleweave-ignore") == "1:1:banned-gets");
+    CHECK(scan("gets(a); s = \"// ruleweave-ignore\";") == "1:1:banned-gets");
+    // A blank line between the comment and the code breaks the link.
+    CHECK(scan("// ruleweave-ignore\n\ngets(a);") == "3:1:banned-gets");
+}
+
 // ---- CLI ------------------------------------------------------------------
 static void write(const fs::path& p, const std::string& text) {
     fs::create_directories(p.parent_path());
@@ -237,7 +269,7 @@ static void write(const fs::path& p, const std::string& text) {
 static int cli(const fs::path& dir, const std::string& args, std::string& out) {
     const std::string cmd = "cd '" + dir.string() + "' && '" + RULEWEAVE_EXE + "' " + args +
                             " > stdout.txt 2> stderr.txt";
-    const int status = std::system(cmd.c_str());
+    const int status = std::system(cmd.c_str()); // ruleweave-ignore: shell-command (fixed test command)
     if (!ruleweave::read_file((dir / "stdout.txt").string(), out)) return -1;
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
@@ -271,6 +303,21 @@ static void test_cli() {
     CHECK(cli(dir, "scan --nope", out) == 2);
     CHECK(cli(dir, "scan --rules", out) == 2);
     CHECK(cli(dir, "", out) == 2);
+
+    write(dir / "q.c", "printf(\"x\");\nstrcpy(a, b);\n");
+    write(dir / "dir\\\"x.c", "gets(b);");
+    CHECK(cli(dir, "scan --json q.c", out) == 1);
+    CHECK(out ==
+          "{\"version\":\"" RULEWEAVE_VER "\",\"files_scanned\":1,\"findings\":[\n"
+          "{\"file\":\"q.c\",\"line\":2,\"column\":1,\"rule\":\"unbounded-strcpy\","
+          "\"severity\":\"MEDIUM\",\"message\":\"strcpy() does not check the destination size; "
+          "use a bounded copy\"}],\"errors\":[]}\n");
+    CHECK(cli(dir, "scan --json clean.c", out) == 0);
+    CHECK(out == "{\"version\":\"" RULEWEAVE_VER "\",\"files_scanned\":1,\"findings\":[],"
+                 "\"errors\":[]}\n");
+    CHECK(cli(dir, "scan --json 'dir\\\"x.c' missing.c", out) == 2);
+    CHECK(out.find("\"file\":\"dir\\\\\\\"x.c\"") != std::string::npos);
+    CHECK(out.find("\"errors\":[\"cannot read missing.c\"]") != std::string::npos);
     fs::remove_all(dir);
 }
 
@@ -281,7 +328,8 @@ int main() {
         test_builtin_rules_fire,         test_builtin_rules_stay_quiet,
         test_shell_and_random_rules,     test_format_rule,          test_sizeof_pointer_rule,
         test_known_false_positives,      test_rule_file_parses,     test_rule_file_wildcards,
-        test_rule_file_errors,           test_cli};
+        test_rule_file_errors,           test_lexer_collects_comments,
+        test_suppressions,               test_cli};
     for (const auto test : tests) test();
     std::cout << tests.size() << " test cases, " << g_checks << " checks, " << g_failures
               << " failed\n";
